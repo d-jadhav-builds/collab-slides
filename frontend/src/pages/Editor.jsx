@@ -15,7 +15,8 @@ const Editor = () => {
   const lockedByRef = useRef(null);
   const remote = useRef(false);
   const isLoadingSlide = useRef(false);
-  const ignoreNextRemote = useRef(false);
+  // ignoreNextRemote REMOVED
+
   const [loading, setLoading] = useState(true);
   const [title, setTitle] = useState('');
   const [slideCount, setSlideCount] = useState(0);
@@ -35,9 +36,11 @@ const Editor = () => {
     emitSlideUpdate,
     emitLockSlide,
     emitUnlockSlide,
+    emitSlideAdded,      // NEW
     onSlideUpdated,
     onSlideLocked,
     onSlideUnlocked,
+    onSlideAdded,        // NEW
     onError
   } = useSocket();
 
@@ -65,12 +68,9 @@ const Editor = () => {
   // Socket events
   useEffect(() => {
     joinPresentation(id);
+
     const u1 = onSlideUpdated((data) => {
-      if (data.updatedBy.userId === user._id) return;
-      if (ignoreNextRemote.current) {
-        ignoreNextRemote.current = false;
-        return;
-      }
+      if (data.updatedBy.userId === user._id) return;   // ignore own updates
       remote.current = true;
       replaceCanvasWithData(data.canvasData);
       remote.current = false;
@@ -86,10 +86,22 @@ const Editor = () => {
       setCanEdit(true);
     });
     const u4 = onError((e) => alert(e.message));
-    return () => { u1(); u2(); u3(); u4(); };
+
+    // NEW: listen for slide added
+    const u5 = onSlideAdded((data) => {
+      // data.slide is the full slide object
+      const newSlide = data.slide;
+      // Avoid duplicate if we added it ourselves (shouldn't happen because we don't emit to self, but check anyway)
+      if (slidesRef.current.find(s => s._id === newSlide._id)) return;
+      slidesRef.current.push(newSlide);
+      setSlideCount(slidesRef.current.length);
+      // Optionally, if the user is on the last slide, switch to the new one automatically? We'll just update count.
+    });
+
+    return () => { u1(); u2(); u3(); u4(); u5(); };
   }, [user._id]);
 
-  // Canvas init ONCE
+  // Canvas init
   useEffect(() => {
     if (loading || !canvasRef.current) return;
     const canvas = new fabric.Canvas(canvasRef.current, {
@@ -122,7 +134,6 @@ const Editor = () => {
     if (slideData && slideData.objects && slideData.objects.length > 0) {
       canvas.loadFromJSON(slideData, () => {
         canvas.renderAll();
-        // Double render to ensure visibility
         requestAnimationFrame(() => {
           canvas.renderAll();
           isLoadingSlide.current = false;
@@ -172,7 +183,7 @@ const Editor = () => {
     const payload = { objects: json.objects, background: json.background };
     slide.canvasData = payload;
 
-    ignoreNextRemote.current = true;
+    // No ignoreNextRemote flag needed – server does not send to sender
     emitSlideUpdate(id, slide._id, payload);
     fetch(`${API}/slides/${slide._id}`, {
       method: 'PUT',
@@ -181,7 +192,6 @@ const Editor = () => {
     }).catch(console.error);
   }, [user, id, token, emitSlideUpdate]);
 
-  // Toolbar actions
   const addText = () => {
     const canvas = fabricInstance.current;
     if (!canvas) return;
@@ -251,6 +261,9 @@ const Editor = () => {
       slidesRef.current.push(newSlide);
       setSlideCount(slidesRef.current.length);
       goToSlide(slidesRef.current.length - 1);
+
+      // NEW: emit to other users
+      emitSlideAdded(id, newSlide);
     } catch (err) {
       alert('Failed to add slide');
     }
